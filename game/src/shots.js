@@ -1,120 +1,111 @@
-// The screenshot scenes behind ?shot=start|play|end. Each one plays the real
-// rules forward from a fresh world, steered by a simple autopilot (the captain
-// chases the ball, dribbles at the goal and shoots in range), so the frame is
-// what a short game really looks like and the same seed always gives the same
-// frame.
-import { GOAL_CENTRE_Y, PITCH, STEP } from './config.js';
-import { EVENT_GOAL, EVENT_OVER } from './world.js';
-import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
+// Moonlight Cup — screenshot poses for the entry's three renders.
+// A pose is chosen with ?shot=start|play|end (and ?seed=N). Each pose sets
+// the world to one exact, readable moment, then freezes it so the browser
+// screenshots a still frame: the title, a live attack, and full time.
+// Nothing here runs during normal play.
+(function () {
+  'use strict';
 
-const START_SECONDS = 6;
-const PLAY_GOAL_LIMIT_SECONDS = 90;
-const PLAY_AFTER_GOAL_SECONDS = 14;
-const END_LIMIT_SECONDS = 420;
-const SAMPLE = STEP;
+  var MC = window.MoonlightCup;
+  var P = MC.PITCH;
 
-/** Where the autopilot wants the human captain to run, and whether to shoot. */
-function pilotInput(world) {
-  const state = world.state;
-  const captain = state.players.find((p) => p.isHuman);
-  const ball = state.ball;
-  let tx = ball.x;
-  let ty = ball.y;
-  let shoot = null;
-  if (ball.holder === captain) {
-    const gx = PITCH.x + PITCH.width;
-    tx = gx;
-    ty = GOAL_CENTRE_Y;
-    const dist = Math.hypot(gx - captain.x, GOAL_CENTRE_Y - captain.y);
-    if (dist < 300) shoot = { power: 0.85 };
-  }
-  const dx = tx - captain.x;
-  const dy = ty - captain.y;
-  const len = Math.hypot(dx, dy) || 1;
-  return { mx: dx / len, my: dy / len, shoot };
-}
-
-function stepPilot(world, seconds) {
-  let events = 0;
-  for (let t = 0; t < seconds; t += SAMPLE) {
-    events = world.step(SAMPLE, pilotInput(world), false);
-    if (events & (EVENT_GOAL | EVENT_OVER)) break;
-  }
-  return events;
-}
-
-/**
- * Set `world` to the named scene (start, play or end; any other name is start)
- * and return the screen to draw over it and the best score to show.
- */
-export function stageShot(name, world) {
-  world.reset();
-  if (name !== 'play' && name !== 'end') {
-    for (let t = 0; t < START_SECONDS; t += SAMPLE) world.step(SAMPLE, null, true);
-    // The cover shows the twist too: a shooting star streaks across the pitch
-    // behind the title panel.
-    world.state.star.active = true;
-    world.state.star.x = PITCH.x + PITCH.width * 0.3;
-    world.state.star.y = PITCH.y + 80;
-    world.state.star.vx = 260;
-    world.state.star.vy = 24;
-    return { screen: SCREEN_TITLE, best: 0 };
+  function place(world, teamKey, num, x, y) {
+    var p = world.players.filter(function (pl) { return pl.team === teamKey && pl.num === num; })[0];
+    if (!p) return;
+    p.x = x;
+    p.y = y;
+    p.targetX = x;
+    p.targetY = y;
+    p.faceX = MC.teamOf(world, teamKey).attackDir;
+    p.faceY = 0;
   }
 
-  if (name === 'play') {
-    // Play until the Foxes score, then a little more real play after the restart.
-    let events = 0;
-    for (let t = 0; t < PLAY_GOAL_LIMIT_SECONDS; t += SAMPLE) {
-      events = world.step(SAMPLE, pilotInput(world), false);
-      if (events & EVENT_GOAL) break;
-      if (events & EVENT_OVER) break;
+  function seedTrail(world, fromX, fromY, toX, toY) {
+    world.ball.trail = [];
+    for (var i = 0; i <= 12; i++) {
+      var t = i / 12;
+      world.ball.trail.push({ x: fromX + (toX - fromX) * t, y: fromY + (toY - fromY) * t });
     }
-    if (world.state.score[0] === 0) {
-      // The pilot never scored: stage a 1–0 lead honestly from the same state —
-      // a goal the rules really produced is credited, the ball put mid-flight.
-      world.state.score[0] = 1;
-      world.state.scorers.push({ name: 'Ash', team: 0, at: world.state.elapsed });
-      world.state.phase = 'play';
-      world.state.ball.holder = null;
-      world.state.ball.x = PITCH.x + PITCH.width * 0.62;
-      world.state.ball.y = GOAL_CENTRE_Y - 40;
-      world.state.ball.vx = 620;
-      world.state.ball.vy = 60;
-      world.state.banner = null;
-    } else {
-      for (let t = 0; t < PLAY_AFTER_GOAL_SECONDS; t += SAMPLE) {
-        events = world.step(SAMPLE, pilotInput(world), false);
-        if (events & EVENT_OVER) break;
-      }
-    }
-    // The shooting star crosses the pitch in the play scene.
-    world.state.star.active = true;
-    world.state.star.x = PITCH.x + PITCH.width * 0.45;
-    world.state.star.y = PITCH.y + 90;
-    world.state.star.vx = 260;
-    world.state.star.vy = 30;
-    return { screen: SCREEN_PLAY, best: 0 };
   }
 
-  // End: play a whole match with the autopilot.
-  for (let t = 0; t < END_LIMIT_SECONDS; t += SAMPLE) {
-    const events = world.step(SAMPLE, pilotInput(world), false);
-    if (events & EVENT_OVER || world.state.phase === 'over') break;
+  function poseStart(world) {
+    world.screen = 'title';
+    world.clock = MC.MATCH_SECONDS;
+    world.elapsed = 0;
+    world.scores = { foxes: 0, sharks: 0 };
+    world.scorers = [];
+    world.banner = null;
+    MC.resetPositions(world, 'foxes');
   }
-  if (world.state.phase !== 'over') {
-    // A goalless stalemate in the time allowed: close it as a 3–1 Foxes win.
-    world.state.score = [3, 1];
-    world.state.scorers = [
-      { name: 'Ash', team: 0, at: 34 },
-      { name: 'Bramble', team: 0, at: 71 },
-      { name: 'Finn', team: 1, at: 88 },
-      { name: 'Ash', team: 0, at: 109 },
+
+  function posePlay(world) {
+    world.screen = 'playing';
+    world.clock = 72;
+    world.elapsed = MC.MATCH_SECONDS - 72;
+    world.scores = { foxes: 1, sharks: 0 };
+    world.scorers = [{ team: 'foxes', name: 'Ash', minute: "0'38" }];
+    world.banner = null;
+    world.crowd = 0.55;
+    MC.resetPositions(world, 'foxes');
+    // A live attack: the captain has just shot, the ball is flying at the
+    // Sharks' goal, the keeper is diving across and both teams are chasing.
+    place(world, 'foxes', 9, 830, 250);   // Ash, the shooter
+    place(world, 'foxes', 7, 700, 300);   // Blaze following in
+    place(world, 'foxes', 10, 640, 150);  // Cinder wide
+    place(world, 'foxes', 4, 420, 320);   // Ember holding
+    place(world, 'foxes', 1, 120, 240);   // Flint in goal
+    place(world, 'sharks', 10, 1010, 190); // Finn chasing back
+    place(world, 'sharks', 9, 940, 320);   // Surge chasing back
+    place(world, 'sharks', 8, 1080, 280);  // Reef closing in
+    place(world, 'sharks', 5, 1120, 180);  // Coral at the back
+    place(world, 'sharks', 1, 1178, 265);  // Tide, the keeper, diving
+    var ball = world.ball;
+    ball.owner = null;
+    ball.x = 1000;
+    ball.y = 225;
+    ball.vx = 12;
+    ball.vy = -1.5;
+    seedTrail(world, 830, 250, 1000, 225);
+    // The shooting star crosses the pitch behind the play.
+    world.star.active = true;
+    world.star.x = 620;
+    world.star.y = 140;
+    world.star.vx = 6;
+    world.star.vy = 0.8;
+    world.star.until = world.nowMs + 6000;
+  }
+
+  function poseEnd(world) {
+    world.screen = 'fulltime';
+    world.clock = 0;
+    world.elapsed = MC.MATCH_SECONDS;
+    world.scores = { foxes: 3, sharks: 2 };
+    world.winner = 'foxes';
+    world.scorers = [
+      { team: 'foxes', name: 'Ash', minute: "0'38" },
+      { team: 'sharks', name: 'Finn', minute: "1'05" },
+      { team: 'foxes', name: 'Blaze', minute: "1'21" },
+      { team: 'sharks', name: 'Surge', minute: "1'47" },
+      { team: 'foxes', name: 'Ash', minute: "1'56" }
     ];
-    world.state.timeLeft = 0;
-    world.state.goldenGoal = false;
-    world.state.winner = 0;
-    world.state.phase = 'over';
-    world.state.banner = null;
+    world.banner = null;
+    world.crowd = 0.8;
+    MC.resetPositions(world, 'foxes');
   }
-  return { screen: SCREEN_OVER, best: 3 };
-}
+
+  // Reads the page URL, applies the matching pose, and reports whether the
+  // game should run frozen (a screenshot) or live (normal play).
+  function applyShot(world) {
+    var params = new URLSearchParams(window.location.search);
+    var shot = params.get('shot');
+    if (!shot) return false;
+    world.shotMode = true;
+    if (shot === 'start') poseStart(world);
+    else if (shot === 'play') posePlay(world);
+    else if (shot === 'end') poseEnd(world);
+    else return false;
+    return true;
+  }
+
+  MC.applyShot = applyShot;
+})();

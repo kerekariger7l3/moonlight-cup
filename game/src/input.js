@@ -1,114 +1,97 @@
-// Keyboard and pointer input. Held keys give a steering vector; Space is a
-// shot button — tap it to pass, hold it to charge a shot and let go to fire.
-// A click passes towards the clicked spot. One-shot presses (start, restart,
-// pause) are queued as bit flags and taken once by the loop, so a press
-// between two frames is never lost and never counted twice.
+// Moonlight Cup — keyboard and mouse input.
+// Keeps one plain state object the world reads each frame; nothing here
+// knows about soccer, only about keys, buttons and the pointer.
+(function () {
+  'use strict';
 
-export const ACTION_CONFIRM = 1;
-export const ACTION_PAUSE = 2;
+  var MC = window.MoonlightCup;
 
-const LEFT = new Set(['ArrowLeft', 'KeyA']);
-const RIGHT = new Set(['ArrowRight', 'KeyD']);
-const UP = new Set(['ArrowUp', 'KeyW']);
-const DOWN = new Set(['ArrowDown', 'KeyS']);
-const SHOOT = new Set(['Space']);
-const CONFIRM = new Set(['Enter']);
-const PAUSE = new Set(['KeyP', 'Escape']);
+  function createInput(canvas) {
+    var input = {
+      keys: {},            // currently held keys, by code
+      pressed: {},         // keys pressed since the last frame was read
+      mouseX: MC.CANVAS_W / 2,
+      mouseY: MC.CANVAS_H / 2,
+      mouseMovedAt: 0,    // timestamp of the last mouse move
+      clicked: null,       // {x, y} of a click since the last frame, else null
+      shootHeld: false,    // Space is held (charging a shot)
+      shootReleased: false // Space was released since the last frame
+    };
 
-/** Seconds of holding Space for a full-power shot. */
-const FULL_CHARGE_SECONDS = 0.9;
-/** A release quicker than this counts as a pass, not a shot. */
-const PASS_CHARGE = 0.2;
-
-export function createInput(target) {
-  const held = { left: false, right: false, up: false, down: false };
-  let actions = 0;
-  let spaceDownAt = -1;
-  let spaceHeldSeconds = 0;
-  let pendingShot = null;
-  let pendingPass = null;
-
-  window.addEventListener('keydown', (event) => {
-    if (LEFT.has(event.code)) held.left = true;
-    else if (RIGHT.has(event.code)) held.right = true;
-    else if (UP.has(event.code)) held.up = true;
-    else if (DOWN.has(event.code)) held.down = true;
-    else if (SHOOT.has(event.code)) {
-      if (!event.repeat) {
-        actions |= ACTION_CONFIRM;
-        spaceDownAt = performance.now();
-        spaceHeldSeconds = 0;
-      }
-    } else if (CONFIRM.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_CONFIRM;
-    } else if (PAUSE.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_PAUSE;
-    } else return;
-    event.preventDefault();
-  });
-  window.addEventListener('keyup', (event) => {
-    if (LEFT.has(event.code)) held.left = false;
-    else if (RIGHT.has(event.code)) held.right = false;
-    else if (UP.has(event.code)) held.up = false;
-    else if (DOWN.has(event.code)) held.down = false;
-    else if (SHOOT.has(event.code) && spaceDownAt >= 0) {
-      const charge = Math.min(1, spaceHeldSeconds / FULL_CHARGE_SECONDS);
-      pendingShot = charge < PASS_CHARGE ? { pass: true } : { power: charge };
-      spaceDownAt = -1;
+    function toGameCoords(ev) {
+      var rect = canvas.getBoundingClientRect();
+      return {
+        x: (ev.clientX - rect.left) * (MC.CANVAS_W / rect.width),
+        y: (ev.clientY - rect.top) * (MC.CANVAS_H / rect.height)
+      };
     }
-  });
-  // A key released while the tab is hidden never sends keyup: let go of everything on blur.
-  window.addEventListener('blur', () => {
-    held.left = false;
-    held.right = false;
-    held.up = false;
-    held.down = false;
-    spaceDownAt = -1;
-  });
-  target.addEventListener('pointerdown', (event) => {
-    actions |= ACTION_CONFIRM;
-    pendingPass = { x: event.clientX, y: event.clientY };
-  });
 
-  return {
-    /** The steering vector: -1..1 on each axis, normalised to length 1 at most. */
-    vector() {
-      const x = (held.right ? 1 : 0) - (held.left ? 1 : 0);
-      const y = (held.down ? 1 : 0) - (held.up ? 1 : 0);
-      if (x === 0 && y === 0) return { x: 0, y: 0 };
-      const length = Math.hypot(x, y);
-      return { x: x / length, y: y / length };
-    },
-    /** 0..1 while Space is held, so the shot-power bar can show it. */
-    charge() {
-      if (spaceDownAt < 0) return 0;
-      spaceHeldSeconds = (performance.now() - spaceDownAt) / 1000;
-      return Math.min(1, spaceHeldSeconds / FULL_CHARGE_SECONDS);
-    },
-    /** The shot or pass released since the last call, or null. */
-    takeShot() {
-      const shot = pendingShot;
-      pendingShot = null;
-      return shot;
-    },
-    /** The click position (client coordinates) since the last call, or null. */
-    takePassClick() {
-      const click = pendingPass;
-      pendingPass = null;
-      return click;
-    },
-    /** The one-shot presses since the last call, as ACTION_* flags. */
-    takeActions() {
-      const taken = actions;
-      actions = 0;
-      return taken;
-    },
-    /** Drop anything queued, so a press made mid-game cannot restart a finished match. */
-    drain() {
-      actions = 0;
-      pendingShot = null;
-      pendingPass = null;
-      spaceDownAt = -1;
-    },
-  };
-}
+    window.addEventListener('keydown', function (ev) {
+      if (ev.code === 'Space' || ev.code.indexOf('Arrow') === 0) ev.preventDefault();
+      if (!ev.repeat) {
+        input.keys[ev.code] = true;
+        input.pressed[ev.code] = true;
+        if (ev.code === 'Space') input.shootHeld = true;
+      }
+    });
+
+    window.addEventListener('keyup', function (ev) {
+      input.keys[ev.code] = false;
+      if (ev.code === 'Space') {
+        input.shootHeld = false;
+        input.shootReleased = true;
+      }
+    });
+
+    canvas.addEventListener('mousemove', function (ev) {
+      var p = toGameCoords(ev);
+      input.mouseX = p.x;
+      input.mouseY = p.y;
+      input.mouseMovedAt = performance.now();
+    });
+
+    canvas.addEventListener('mousedown', function (ev) {
+      var p = toGameCoords(ev);
+      input.mouseX = p.x;
+      input.mouseY = p.y;
+      input.mouseMovedAt = performance.now();
+      input.clicked = { x: p.x, y: p.y };
+    });
+
+    // Direction the player wants to run, from WASD or the arrow keys.
+    input.moveVector = function () {
+      var x = 0;
+      var y = 0;
+      if (input.keys.KeyA || input.keys.ArrowLeft) x -= 1;
+      if (input.keys.KeyD || input.keys.ArrowRight) x += 1;
+      if (input.keys.KeyW || input.keys.ArrowUp) y -= 1;
+      if (input.keys.KeyS || input.keys.ArrowDown) y += 1;
+      if (x !== 0 && y !== 0) {
+        var len = Math.sqrt(2);
+        x /= len;
+        y /= len;
+      }
+      return { x: x, y: y };
+    };
+
+    input.sprinting = function () {
+      return !!(input.keys.ShiftLeft || input.keys.ShiftRight);
+    };
+
+    // True when the mouse was moved recently enough to count as aiming.
+    input.mouseAiming = function (nowMs) {
+      return nowMs - input.mouseMovedAt < 3000;
+    };
+
+    // Called at the end of each frame: one-shot flags reset.
+    input.endFrame = function () {
+      input.pressed = {};
+      input.clicked = null;
+      input.shootReleased = false;
+    };
+
+    return input;
+  }
+
+  MC.createInput = createInput;
+})();

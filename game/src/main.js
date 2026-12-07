@@ -1,154 +1,103 @@
-// Boot and the one loop: input is read every frame, the world advances in fixed
-// 1/60 s steps (several in a slow frame, none in a fast one), and the renderer
-// paints what is there. The game moves between four screens: title, play,
-// paused and full time.
-//
-// ?seed=N fixes the random pattern. ?shot=start|play|end (with &seed=N) stages
-// that scene instead of running the loop, paints it twice and sets
-// window.__shotReady for a screenshot.
-import { BEST_KEY, STEP } from './config.js';
-import { createRandom } from './random.js';
-import { createWorld, EVENT_GOAL, EVENT_OVER, EVENT_SAVE, EVENT_STAR } from './world.js';
-import { ACTION_CONFIRM, ACTION_PAUSE, createInput } from './input.js';
-import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
-import { stageShot } from './shots.js';
+// Moonlight Cup — game loop and screen flow.
+// Wires the canvas, the input and the world together: title -> playing ->
+// paused / goal -> full time -> title again. In ?shot= mode it renders one
+// frozen pose and raises window.__shotReady for the screenshot tool.
+(function () {
+  'use strict';
 
-/** The longest frame the loop catches up on; a longer stall (a hidden tab) is dropped, not replayed. */
-const MAX_FRAME = 0.25;
+  var MC = window.MoonlightCup;
 
-const params = new URLSearchParams(window.location.search);
-const shot = params.get('shot');
-const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
+  var canvas = document.getElementById('game');
+  var ctx = canvas.getContext('2d');
 
-const canvas = document.getElementById('game');
-const status = document.getElementById('status');
-const world = createWorld(createRandom(seed));
-const renderer = createRenderer(canvas);
-// A handle for play-testing and debugging (read-only from the console).
-window.__moonlight = world;
+  var params = new URLSearchParams(window.location.search);
+  var seedParam = parseInt(params.get('seed') || '20261207', 10);
+  var seed = isNaN(seedParam) ? 20261207 : seedParam;
 
-function readBest() {
-  try {
-    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
-  } catch {
-    return 0;
+  var world = MC.createWorld(seed);
+  var input = MC.createInput(canvas);
+  var shotMode = MC.applyShot(world);
+
+  var lastTime = performance.now();
+  var frame = 0;
+  var shotReadySent = false;
+
+  // Tiny crowd/whistle sounds, synthesized at run time — no audio files.
+  var audioCtx = null;
+  function beep(freq, ms, type, gain) {
+    try {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      var osc = audioCtx.createOscillator();
+      var g = audioCtx.createGain();
+      osc.type = type || 'sine';
+      osc.frequency.value = freq;
+      g.gain.value = gain || 0.06;
+      osc.connect(g);
+      g.connect(audioCtx.destination);
+      osc.start();
+      osc.stop(audioCtx.currentTime + ms / 1000);
+    } catch (e) { /* sound is decoration; a silent browser still plays */ }
   }
-}
+  var lastBannerText = null;
 
-function saveBest(value) {
-  try {
-    window.localStorage.setItem(BEST_KEY, String(value));
-  } catch {
-    // Storage can be off (private windows): the best score then lasts this visit only.
-  }
-}
-
-function runShot(name) {
-  const scene = stageShot(name, world);
-  let painted = 0;
-  function paint() {
-    renderer.draw(world.state, scene.screen, scene.best, 0, performance.now());
-    painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
-    else window.__shotReady = true;
-  }
-  requestAnimationFrame(paint);
-}
-
-function runGame() {
-  const input = createInput(canvas);
-  let screen = SCREEN_TITLE;
-  let best = readBest();
-  let accumulator = 0;
-  let last = performance.now();
-
-  // Screen readers (and anyone watching the page's text) hear the screen changes and each goal.
-  function announce(message) {
-    status.textContent = message;
-  }
-
-  function startGame() {
-    world.reset();
-    input.drain();
-    accumulator = 0;
-    screen = SCREEN_PLAY;
-    announce('Playing. Moonlight Cup: Ember Foxes against Tide Sharks. First to 3 goals wins.');
-  }
-
-  function endGame() {
-    screen = SCREEN_OVER;
-    if (world.state.score[0] > best) {
-      best = world.state.score[0];
-      saveBest(best);
-    }
-    announce(`Full time. Ember Foxes ${world.state.score[0]}, Tide Sharks ${world.state.score[1]}.`);
-  }
-
-  function handleActions() {
-    const actions = input.takeActions();
-    if (actions & ACTION_CONFIRM && (screen === SCREEN_TITLE || screen === SCREEN_OVER)) startGame();
-    else if (actions & ACTION_PAUSE && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-    } else if (actions & (ACTION_PAUSE | ACTION_CONFIRM) && screen === SCREEN_PAUSED) {
-      screen = SCREEN_PLAY;
-      announce('Playing.');
-    }
-  }
-
-  function readStepInput() {
-    const vector = input.vector();
-    let shoot = input.takeShot();
-    const click = input.takePassClick();
-    if (click !== null && shoot === null) {
-      const point = renderer.toWorld(click.x, click.y);
-      shoot = { passTo: point };
-    }
-    return { mx: vector.x, my: vector.y, shoot };
-  }
-
-  function step() {
-    if (screen === SCREEN_TITLE) {
-      world.step(STEP, null, true);
-      return;
-    }
-    const events = world.step(STEP, readStepInput(), false);
-    if (events & EVENT_OVER) endGame();
-    else if (events & EVENT_GOAL) {
-      const scorer = world.state.lastScorer;
-      announce(`Goal! ${scorer ? scorer.name : 'Someone'} scores. Ember Foxes ${world.state.score[0]}, Tide Sharks ${world.state.score[1]}.`);
-    } else if (events & EVENT_SAVE) announce('What a save!');
-    else if (events & EVENT_STAR) announce('A shooting star! First to touch it gets a boost.');
-  }
-
-  function frame(now) {
-    requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
-    last = now;
-    handleActions();
-    if (screen === SCREEN_TITLE || screen === SCREEN_PLAY) {
-      while (accumulator >= STEP && (screen === SCREEN_TITLE || screen === SCREEN_PLAY)) {
-        step();
-        accumulator -= STEP;
+  function onKey(ev) {
+    if (ev.code === 'Enter') {
+      if (world.screen === 'title' || world.screen === 'fulltime') {
+        world = MC.createWorld(seed);
+        MC.startMatch(world);
+        lastBannerText = null;
       }
-    } else {
-      accumulator = 0;
     }
-    renderer.draw(world.state, screen, best, screen === SCREEN_PLAY ? input.charge() : 0, now);
+    if (ev.code === 'KeyP') {
+      if (world.screen === 'playing') world.screen = 'paused';
+      else if (world.screen === 'paused') world.screen = 'playing';
+    }
   }
+  window.addEventListener('keydown', onKey);
 
-  // Leaving the tab pauses a running game rather than letting the clock run unseen.
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
+  canvas.addEventListener('mousedown', function () {
+    if (world.screen === 'title' || world.screen === 'fulltime') {
+      world = MC.createWorld(seed);
+      MC.startMatch(world);
+      lastBannerText = null;
     }
   });
 
-  announce('Moonlight Cup. Press Space or click to kick off.');
-  requestAnimationFrame(frame);
-}
+  // The title screen shows the teams in kickoff formation behind the panel.
+  // In ?shot= mode the pose already placed everyone; do not wipe it.
+  if (!shotMode) MC.resetPositions(world, 'foxes');
 
-if (shot) runShot(shot);
-else runGame();
+  // Debug handle for play-testing (read-only view of the live world).
+  Object.defineProperty(window, '__moonlightCup', {
+    get: function () { return { world: world, input: input }; }
+  });
+
+  function step(nowMs) {
+    var dt = Math.min(0.05, (nowMs - lastTime) / 1000);
+    lastTime = nowMs;
+    frame++;
+
+    if (!shotMode) {
+      MC.updateWorld(world, input, dt, nowMs, frame);
+    }
+
+    // Sound cues on the big moments.
+    if (world.banner && world.banner.text !== lastBannerText) {
+      lastBannerText = world.banner.text;
+      if (world.banner.text === 'GOAL!') { beep(660, 180, 'square', 0.08); setTimeout(function () { beep(880, 260, 'square', 0.08); }, 160); }
+      if (world.banner.text === 'SHOOTING STAR!') beep(1180, 140, 'sine', 0.07);
+      if (world.banner.text === 'KICK OFF!') beep(520, 120, 'square', 0.06);
+    }
+    if (!world.banner) lastBannerText = null;
+
+    MC.render(ctx, world, input, nowMs);
+
+    if (shotMode && !shotReadySent) {
+      shotReadySent = true;
+      window.__shotReady = true;
+    }
+    requestAnimationFrame(step);
+  }
+
+  requestAnimationFrame(step);
+})();

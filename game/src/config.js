@@ -1,139 +1,117 @@
-// Moonlight Cup — every tuning number, colour and name in one place.
-// The logical field is 1280x480: the same size as the screenshots, so the
-// renderer scales it to the window and no rule depends on the screen size.
+// Moonlight Cup — configuration: pitch geometry, teams, rules and tuning.
+// Every number here is a design choice for a fast 5-a-side street match.
+(function () {
+  'use strict';
 
-export const FIELD = { width: 1280, height: 480 };
+  var MC = window.MoonlightCup || (window.MoonlightCup = {});
 
-/** The simulation's fixed step, in seconds: 60 updates a second whatever the display's rate. */
-export const STEP = 1 / 60;
+  // Logical canvas size. The canvas element is exactly this big; CSS scales it.
+  MC.CANVAS_W = 1280;
+  MC.CANVAS_H = 480;
 
-/** The pitch rectangle inside the field; the scoreboard sits above it, the stands behind it. */
-export const PITCH = { x: 36, y: 58, width: 1208, height: 410 };
-export const GOAL_CENTRE_Y = PITCH.y + PITCH.height / 2;
-/** Half the height of a goal mouth. */
-export const GOAL_HALF = 55;
-/** How far the goal frame sticks out past the pitch line. */
-export const GOAL_DEPTH = 26;
+  // Pitch rectangle (the grass). The strips above and below it are the stands.
+  MC.PITCH = { x: 48, y: 44, w: 1184, h: 392 };
+  // Goal mouths: centred on the pitch's vertical middle, on each end line.
+  MC.GOAL_MOUTH = 116; // height of the opening, in pixels
+  MC.GOAL_DEPTH = 20;  // how far the net box sticks out past the end line
 
-/** A match lasts two minutes of playing time; the first team to three goals wins at once. */
-export const MATCH_SECONDS = 120;
-export const WIN_GOALS = 3;
-/** How long a goal celebration freezes play, and how long a kick-off countdown lasts. */
-export const CELEBRATION_SECONDS = 2.5;
-export const KICKOFF_SECONDS = 1.0;
+  // Match rules.
+  MC.MATCH_SECONDS = 120;      // a 2:00 match
+  MC.WIN_GOALS = 3;            // first team to 3 goals wins at once
+  MC.GOLDEN_GOAL = true;       // tied at full time -> next goal wins
+  MC.GOAL_FREEZE_MS = 1900;    // celebration pause after a goal
+  MC.KICKOFF_FREEZE_MS = 900;  // pause before play resumes after kickoff
 
-export const PLAYER = {
-  radius: 11,
-  speed: 205,
-  captainSpeed: 218,
-  goalieSpeed: 185,
-  accel: 1500,
-  /** A player carrying the ball runs a little slower than one chasing it. */
-  dribbleSlow: 0.97,
-  /** How close the ball must be to be picked up. */
-  pickup: 19,
-  /** How long after a kick the kicker cannot pick the ball straight back up. */
-  kickCooldown: 0.45,
-};
+  // Shooting star: appears once per half (elapsed seconds), crosses the pitch.
+  MC.STAR_TIMES = [30, 90];
+  MC.STAR_DURATION = 6.5;      // seconds the star is on the pitch
+  MC.BOOST_SECONDS = 10;       // speed + shot power boost after touching the star
 
-export const BALL = {
-  radius: 7,
-  /** Per-second damping of a rolling ball (velocity *= exp(-damping * dt)). */
-  damping: 1.2,
-  /** A ball slower than this is treated as stopped. */
-  restSpeed: 12,
-  /** The fastest a shot may travel. */
-  maxSpeed: 950,
-  /** A shot's speed at zero charge and at full charge. */
-  shotMin: 380,
-  shotMax: 900,
-  /** A pass travels at this speed. */
-  passSpeed: 400,
-};
+  // Movement and physics (per frame at 60 fps).
+  MC.PLAYER_RADIUS = 13;
+  MC.BALL_RADIUS = 8;
+  MC.WALK_SPEED = 2.55;
+  MC.SPRINT_SPEED = 3.55;
+  MC.BOOST_SPEED = 4.45;
+  MC.CARRY_SPEED = 0.86;       // ball carrier is a little slower
+  MC.STAMINA_MAX = 100;
+  MC.STAMINA_DRAIN = 0.55;     // per sprinting frame
+  MC.STAMINA_REGEN = 0.22;     // per resting frame
+  MC.BALL_FRICTION = 0.982;
+  MC.BALL_STOP = 0.25;         // below this speed the ball is treated as still
+  MC.SHOT_MIN_SPEED = 7;
+  MC.SHOT_MAX_SPEED = 15.5;
+  MC.PASS_SPEED = 8.5;
+  MC.TACKLE_RADIUS = 15;
+  MC.TRAP_RADIUS = 20;         // a slow ball is trapped by a nearby player
 
-export const STAR = {
-  /** Elapsed seconds when a shooting star crosses the pitch (once a half). */
-  spawnAt: [45, 100],
-  speed: 260,
-  /** Radius inside which a player catches the star. */
-  catchRadius: 28,
-  /** Seconds of boost a caught star gives. */
-  boostSeconds: 10,
-  speedMul: 1.35,
-  shotMul: 1.3,
-};
+  // The two teams. Foxes (you) attack to the right; Sharks attack to the left.
+  MC.TEAMS = {
+    foxes: {
+      key: 'foxes',
+      name: 'Ember Foxes',
+      short: 'FOX',
+      color: '#ff7a1a',
+      dark: '#c85a08',
+      trim: '#ffd23e',
+      attackDir: 1,
+      players: [
+        { name: 'Flint', num: 1, role: 'GK' },
+        { name: 'Ember', num: 4, role: 'DF' },
+        { name: 'Cinder', num: 10, role: 'MF' },
+        { name: 'Blaze', num: 7, role: 'FW' },
+        { name: 'Ash', num: 9, role: 'FW', captain: true }
+      ]
+    },
+    sharks: {
+      key: 'sharks',
+      name: 'Tide Sharks',
+      short: 'SHK',
+      color: '#0fb5a8',
+      dark: '#07807a',
+      trim: '#bff3ee',
+      attackDir: -1,
+      players: [
+        { name: 'Tide', num: 1, role: 'GK' },
+        { name: 'Coral', num: 5, role: 'DF' },
+        { name: 'Reef', num: 8, role: 'MF' },
+        { name: 'Surge', num: 9, role: 'FW' },
+        { name: 'Finn', num: 10, role: 'FW' }
+      ]
+    }
+  };
 
-export const AI = {
-  /** An AI ball carrier shoots when this close to the goal it attacks. */
-  shootRange: 300,
-  /** An AI ball carrier passes when a marker gets this close. */
-  pressureRange: 28,
-  /** The closest defender presses the carrier; the rest go goalside. */
-  pressRange: 320,
-  /** Chance a marker steals the ball on one attempt. */
-  stealChance: 0.22,
-  /** Seconds a tackler must wait between steal attempts on the same carrier. */
-  stealCooldown: 0.8,
-};
+  // Kickoff formation spots, as fractions of the pitch (from the team's own
+  // goal line). Mirrored automatically for the team attacking left.
+  MC.FORMATION = {
+    GK: [0.05, 0.5],
+    DF: [0.24, 0.68],
+    MF: [0.38, 0.32],
+    FW: [0.55, 0.62],
+    captain: [0.52, 0.3]
+  };
 
-/** The two teams. `attack` is +1 when the team attacks the right-hand goal. */
-export const TEAMS = [
-  {
-    name: 'Ember Foxes',
-    short: 'FOX',
-    color: '#ff7a1a',
-    dark: '#b34d05',
-    trim: '#ffd166',
-    attack: 1,
-    players: [
-      { name: 'Rowan', number: 1, role: 'goalie' },
-      { name: 'Flick', number: 2, role: 'defender' },
-      { name: 'Ember', number: 4, role: 'defender' },
-      { name: 'Bramble', number: 9, role: 'forward' },
-      { name: 'Ash', number: 7, role: 'captain' },
-    ],
-  },
-  {
-    name: 'Tide Sharks',
-    short: 'SHK',
-    color: '#14b8a6',
-    dark: '#0a6e63',
-    trim: '#a7f3ea',
-    attack: -1,
-    players: [
-      { name: 'Marina', number: 1, role: 'goalie' },
-      { name: 'Tide', number: 3, role: 'defender' },
-      { name: 'Coral', number: 5, role: 'defender' },
-      { name: 'Reef', number: 8, role: 'forward' },
-      { name: 'Finn', number: 10, role: 'captain' },
-    ],
-  },
-];
+  // Colours for the night scene.
+  MC.COLORS = {
+    skyTop: '#0a1030',
+    skyBottom: '#16204d',
+    stand: '#0c1233',
+    grassA: '#2f9e4f',
+    grassB: '#2a8f47',
+    line: 'rgba(255,255,255,0.85)',
+    floodlight: 'rgba(255,244,180,0.16)',
+    boardBg: 'rgba(8,12,34,0.92)',
+    boardEdge: '#ffd23e',
+    text: '#ffffff',
+    muted: '#c9d2ff'
+  };
 
-export const PALETTE = {
-  backdrop: '#0a0e1e',
-  nightTop: '#0d1230',
-  nightBottom: '#131a3d',
-  stand: '#1a2044',
-  standRoof: '#232c5c',
-  grassA: '#2f9e4f',
-  grassB: '#2a8f47',
-  line: 'rgba(255,255,255,0.85)',
-  goalFrame: '#f4f6fb',
-  goalNet: 'rgba(255,255,255,0.35)',
-  ball: '#f8fafc',
-  ballTrail: 'rgba(190,227,255,0.55)',
-  star: '#fde68a',
-  panel: 'rgba(10,14,30,0.88)',
-  panelEdge: '#3b4a7a',
-  text: '#eef1f5',
-  muted: '#aab3cc',
-  gold: '#f2c94c',
-  board: '#101736',
-  boardEdge: '#2c3a6e',
-};
-
-export const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
-
-/** Where the best result is kept between visits (this browser only). */
-export const BEST_KEY = 'moonlight-cup.best';
+  MC.HELP_LINES = [
+    'Move: WASD or Arrow keys  |  Sprint: hold Shift (uses stamina)',
+    'Shoot: hold SPACE to charge, release to shoot — aim with the mouse',
+    'Pass: X key, or click anywhere on the pitch to pass there',
+    'Pause: P  |  First to 3 goals wins, or most goals at 2:00',
+    'Tied at full time? Golden goal — next goal wins the Cup.',
+    'Catch the shooting star for 10 seconds of speed + power!'
+  ];
+})();
